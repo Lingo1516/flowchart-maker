@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>簡易流程圖工具</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body { font-family: "Microsoft JhengHei", "PingFang TC", sans-serif; background: #f2f4f8; color: #222; display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  header { background: #1F3864; color: #fff; padding: 10px 14px; font-size: 21px; font-weight: bold; letter-spacing: 1px; }
+  #toolbar { background: #fff; border-bottom: 2px solid #1F3864; padding: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #toolbar button { font-family: inherit; font-size: 18px; padding: 10px 14px; border: 2px solid #1F3864; background: #fff; color: #1F3864; border-radius: 8px; cursor: pointer; min-height: 48px; }
+  #toolbar button:active { transform: scale(0.97); }
+  #toolbar button.active { background: #1F3864; color: #fff; }
+  #toolbar button.warn { border-color: #C00000; color: #C00000; }
+  #toolbar .sep { width: 2px; align-self: stretch; background: #d5dbe7; margin: 2px 2px; }
+  #toolbar .colorbtn { width: 48px; padding: 10px 0; font-size: 16px; }
+  #hint { background: #FFF4E0; border-bottom: 1px solid #E0C98F; color: #6b5510; font-size: 17px; padding: 8px 14px; }
+  #stage { flex: 1; position: relative; overflow: hidden; background: #fdfdfd; }
+  svg { width: 100%; height: 100%; display: block; touch-action: none; }
+  .shape { cursor: grab; }
+  .shape.selected .outline { stroke: #E8912D !important; stroke-width: 4 !important; }
+  .shape text { pointer-events: none; user-select: none; }
+  .edge { stroke: #444; stroke-width: 2.5; }
+  #editor { position: absolute; display: none; z-index: 10; background: #fff; border: 2px solid #E8912D; border-radius: 8px; padding: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.25); }
+  #editor textarea { font-family: inherit; font-size: 19px; width: 220px; height: 76px; border: 1px solid #bbb; border-radius: 6px; padding: 6px; display: block; }
+  #editor .row { display: flex; gap: 8px; margin-top: 8px; }
+  #editor button { flex: 1; font-family: inherit; font-size: 17px; padding: 8px; border-radius: 6px; border: 2px solid #1F3864; background: #1F3864; color: #fff; cursor: pointer; }
+  #editor button.cancel { background: #fff; color: #555; border-color: #999; }
+</style>
+</head>
+<body>
+<header>簡易流程圖工具</header>
+<div id="toolbar">
+  <button id="btnRect">＋ 方框</button>
+  <button id="btnEllipse">＋ 圓形</button>
+  <button id="btnDiamond">＋ 菱形</button>
+  <span class="sep"></span>
+  <button id="btnMove" class="active">移動</button>
+  <button id="btnConnect">連線</button>
+  <span class="sep"></span>
+  <button id="btnEdit">改文字</button>
+  <button id="btnDelete" class="warn">刪除</button>
+  <button id="btnUndo">復原</button>
+  <span class="sep"></span>
+  <button class="colorbtn" data-color="#1F3864" style="color:#1F3864;">深藍</button>
+  <button class="colorbtn" data-color="#222222" style="color:#222222;">黑色</button>
+  <button class="colorbtn" data-color="#C00000" style="color:#C00000;">暗紅</button>
+  <span class="sep"></span>
+  <button id="btnZoomIn">放大</button>
+  <button id="btnZoomOut">縮小</button>
+  <button id="btnFit">看全部</button>
+  <span class="sep"></span>
+  <button id="btnExport">匯出圖片</button>
+  <button id="btnClear" class="warn">全部清除</button>
+</div>
+<div id="hint">點「＋方框」新增圖形，拖曳可以移動；點兩下圖形可以改文字。</div>
+<div id="stage">
+  <svg id="canvas" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#444"></path>
+      </marker>
+      <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+        <circle cx="1.5" cy="1.5" r="1.5" fill="#dde3ee"></circle>
+      </pattern>
+    </defs>
+    <rect id="bg" x="-5000" y="-5000" width="10000" height="10000" fill="url(#grid)"></rect>
+    <g id="world"></g>
+  </svg>
+  <div id="editor">
+    <textarea id="editorText"></textarea>
+    <div class="row">
+      <button id="editorCancel" class="cancel">取消</button>
+      <button id="editorOk">完成</button>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  "use strict";
+  var svg = document.getElementById('canvas');
+  var world = document.getElementById('world');
+  var hint = document.getElementById('hint');
+  var LS_KEY = 'flowchart-maker-v1';
+
+  var state = { shapes: [], edges: [], nextId: 1 };
+  var view = { tx: 40, ty: 30, k: 1 };
+  var selectedId = null;
+  var connectSourceId = null;
+  var mode = 'move'; // 'move' | 'connect'
+  var currentColor = '#1F3864';
+  var history = [];
+  var cascade = 0;
+
+  var DEFAULTS = {
+    rect:    { w: 190, h: 88,  text: '文字' },
+    ellipse: { w: 190, h: 100, text: '開始' },
+    diamond: { w: 210, h: 116, text: '判斷？' }
+  };
+
+  function save(){
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ state: state, view: view })); } catch(e){}
+  }
+  function load(){
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (!raw) return false;
+      var data = JSON.parse(raw);
+      if (data && data.state && data.state.shapes) { state = data.state; view = data.view || view; return true; }
+    } catch(e){}
+    return false;
+  }
+  function pushHistory(){
+    history.push(JSON.stringify(state));
+    if (history.length > 60) history.shift();
+  }
+  function undo(){
+    if (!history.length) { setHint('沒有可以復原的步驟。'); return; }
+    state = JSON.parse(history.pop());
+    selectedId = null; connectSourceId = null;
+    render(); save();
+    setHint('已復原上一步。');
+  }
+
+  function setHint(t){ hint.textContent = t; }
+  function findShape(id){ for (var i=0;i<state.shapes.length;i++) if (state.shapes[i].id===id) return state.shapes[i]; return null; }
+
+  function applyView(){ world.setAttribute('transform', 'translate(' + view.tx + ',' + view.ty + ') scale(' + view.k + ')'); }
+  function toWorld(clientX, clientY){
+    var r = svg.getBoundingClientRect();
+    return { x: (clientX - r.left - view.tx) / view.k, y: (clientY - r.top - view.ty) / view.k };
+  }
+
+  function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+  function shapeSVG(s){
+    var cx = s.x + s.w/2, cy = s.y + s.h/2;
+    var common = 'class="outline" fill="#ffffff" stroke="' + s.color + '" stroke-width="3"';
+    var body = '';
+    if (s.type === 'rect') body = '<rect x="' + s.x + '" y="' + s.y + '" width="' + s.w + '" height="' + s.h + '" rx="10" ' + common + '></rect>';
+    else if (s.type === 'ellipse') body = '<ellipse cx="' + cx + '" cy="' + cy + '" rx="' + (s.w/2) + '" ry="' + (s.h/2) + '" ' + common + '></ellipse>';
+    else body = '<polygon points="' + cx + ',' + s.y + ' ' + (s.x+s.w) + ',' + cy + ' ' + cx + ',' + (s.y+s.h) + ' ' + s.x + ',' + cy + '" ' + common + '></polygon>';
+    var lines = String(s.text || '').split('\n');
+    var lh = 27, y0 = cy - (lines.length - 1) * lh / 2;
+    var tspans = '';
+    for (var i=0;i<lines.length;i++){
+      tspans += '<tspan x="' + cx + '" y="' + (y0 + i*lh) + '" dominant-baseline="middle">' + esc(lines[i]) + '</tspan>';
+    }
+    var txt = '<text font-size="21" fill="' + s.color + '" text-anchor="middle" font-family="Microsoft JhengHei, PingFang TC, sans-serif">' + tspans + '</text>';
+    return '<g class="shape' + (s.id===selectedId ? ' selected' : '') + '" data-id="' + s.id + '">' + body + txt + '</g>';
+  }
+  function edgePoint(from, to){
+    // point on the border of shape "from" toward center of "to"
+    var cx = from.x + from.w/2, cy = from.y + from.h/2;
+    var tx = to.x + to.w/2, ty = to.y + to.h/2;
+    var dx = tx - cx, dy = ty - cy;
+    if (dx === 0 && dy === 0) return { x: cx, y: cy };
+    var sx = dx !== 0 ? (from.w/2) / Math.abs(dx) : Infinity;
+    var sy = dy !== 0 ? (from.h/2) / Math.abs(dy) : Infinity;
+    var t = Math.min(sx, sy);
+    return { x: cx + dx * t, y: cy + dy * t };
+  }
+  function render(){
+    applyView();
+    var html = '';
+    var i, e, a, b, p1, p2;
+    for (i=0;i<state.edges.length;i++){
+      e = state.edges[i]; a = findShape(e.from); b = findShape(e.to);
+      if (!a || !b) continue;
+      p1 = edgePoint(a, b); p2 = edgePoint(b, a);
+      html += '<line class="edge" x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" marker-end="url(#arrow)"></line>';
+    }
+    for (i=0;i<state.shapes.length;i++) html += shapeSVG(state.shapes[i]);
+    world.innerHTML = html;
+    var groups = world.querySelectorAll('.shape');
+    for (i=0;i<groups.length;i++){
+      groups[i].addEventListener('pointerdown', onShapePointerDown);
+      groups[i].addEventListener('dblclick', onShapeDblClick);
+    }
+  }
+
+  function addShape(type){
+    pushHistory();
+    var d = DEFAULTS[type];
+    cascade = (cascade + 1) % 6;
+    var r = svg.getBoundingClientRect();
+    var center = toWorld(r.left + r.width/2, r.top + r.height/2);
+    var s = { id: state.nextId++, type: type, x: Math.round(center.x - d.w/2 + cascade*22), y: Math.round(center.y - d.h/2 + cascade*22), w: d.w, h: d.h, text: d.text, color: currentColor };
+    state.shapes.push(s);
+    selectedId = s.id;
+    render(); save();
+    setHint('已新增圖形。拖曳可以移動，點「改文字」或點兩下可以改字。');
+  }
+
+  function deleteSelected(){
+    if (selectedId === null) { setHint('先點一下要刪除的圖形，再按刪除。'); return; }
+    pushHistory();
+    var id = selectedId;
+    state.shapes = state.shapes.filter(function(s){ return s.id !== id; });
+    state.edges = state.edges.filter(function(e){ return e.from !== id && e.to !== id; });
+    selectedId = null;
+    render(); save();
+    setHint('已刪除。');
+  }
+
+  function setMode(m){
+    mode = m; connectSourceId = null;
+    document.getElementById('btnMove').classList.toggle('active', m==='move');
+    document.getElementById('btnConnect').classList.toggle('active', m==='connect');
+    setHint(m==='connect' ? '連線模式：先點第一個圖形，再點第二個圖形，就會畫出箭頭。' : '移動模式：拖曳圖形可以搬位置，拖曳空白處可以移動整個畫面。');
+  }
+
+  // ---- dragging ----
+  var drag = null;
+  function onShapePointerDown(ev){
+    ev.stopPropagation();
+    var id = parseInt(this.getAttribute('data-id'), 10);
+    if (mode === 'connect'){
+      if (connectSourceId === null){
+        connectSourceId = id; selectedId = id; render();
+        setHint('已選第一個圖形，再點第二個圖形完成連線。');
+      } else if (connectSourceId === id){
+        connectSourceId = null; render(); setHint('已取消連線起點。');
+      } else {
+        var exists = state.edges.some(function(e){ return e.from===connectSourceId && e.to===id; });
+        if (!exists){ pushHistory(); state.edges.push({ from: connectSourceId, to: id }); }
+        connectSourceId = null; selectedId = id;
+        render(); save();
+        setHint('連好了。繼續點下一個圖形可以再連，或按「移動」結束連線。');
+      }
+      return;
+    }
+    selectedId = id; render();
+    var s = findShape(id); if (!s) return;
+    var p = toWorld(ev.clientX, ev.clientY);
+    drag = { kind: 'shape', id: id, dx: p.x - s.x, dy: p.y - s.y, moved: false, startState: JSON.stringify(state) };
+    svg.setPointerCapture && ev.target.setPointerCapture && 0;
+  }
+  svg.addEventListener('pointerdown', function(ev){
+    if (ev.target === svg || ev.target.id === 'bg'){
+      selectedId = null; connectSourceId = null; render();
+      drag = { kind: 'pan', startX: ev.clientX, startY: ev.clientY, tx: view.tx, ty: view.ty };
+    }
+  });
+  svg.addEventListener('pointermove', function(ev){
+    if (!drag) return;
+    var p = toWorld(ev.clientX, ev.clientY);
+    if (drag.kind === 'shape'){
+      var s = findShape(drag.id); if (!s) return;
+      s.x = Math.round(p.x - drag.dx); s.y = Math.round(p.y - drag.dy);
+      drag.moved = true;
+      render();
+    } else if (drag.kind === 'pan'){
+      view.tx = drag.tx + (ev.clientX - drag.startX);
+      view.ty = drag.ty + (ev.clientY - drag.startY);
+      applyView();
+    }
+  });
+  svg.addEventListener('pointerup', function(){
+    if (drag && drag.kind === 'shape' && drag.moved){
+      history.push(drag.startState);
+      if (history.length > 60) history.shift();
+      save();
+    }
+    drag = null;
+  });
+
+  // ---- text editing ----
+  var editor = document.getElementById('editor');
+  var editorText = document.getElementById('editorText');
+  var editingId = null;
+  function openEditor(id){
+    var s = findShape(id); if (!s) { setHint('先點一下要改文字的圖形。'); return; }
+    editingId = id;
+    editorText.value = s.text;
+    var stage = document.getElementById('stage').getBoundingClientRect();
+    var r = svg.getBoundingClientRect();
+    var left = (s.x * view.k + view.tx) + (r.left - stage.left);
+    var top = (s.y * view.k + view.ty) + (r.top - stage.top) + s.h * view.k + 10;
+    editor.style.left = Math.max(4, Math.min(left, stage.width - 244)) + 'px';
+    editor.style.top = Math.max(4, Math.min(top, stage.height - 170)) + 'px';
+    editor.style.display = 'block';
+    editorText.focus(); editorText.select();
+  }
+  function closeEditor(commit){
+    if (editingId !== null && commit){
+      var s = findShape(editingId);
+      if (s && s.text !== editorText.value){
+        pushHistory();
+        s.text = editorText.value;
+        render(); save();
+      }
+    }
+    editingId = null;
+    editor.style.display = 'none';
+  }
+  function onShapeDblClick(ev){
+    ev.stopPropagation();
+    openEditor(parseInt(this.getAttribute('data-id'), 10));
+  }
+  document.getElementById('editorOk').addEventListener('click', function(){ closeEditor(true); });
+  document.getElementById('editorCancel').addEventListener('click', function(){ closeEditor(false); });
+
+  // ---- toolbar ----
+  document.getElementById('btnRect').addEventListener('click', function(){ addShape('rect'); });
+  document.getElementById('btnEllipse').addEventListener('click', function(){ addShape('ellipse'); });
+  document.getElementById('btnDiamond').addEventListener('click', function(){ addShape('diamond'); });
+  document.getElementById('btnMove').addEventListener('click', function(){ setMode('move'); });
+  document.getElementById('btnConnect').addEventListener('click', function(){ setMode('connect'); });
+  document.getElementById('btnEdit').addEventListener('click', function(){ if (selectedId!==null) openEditor(selectedId); else setHint('先點一下要改文字的圖形。'); });
+  document.getElementById('btnDelete').addEventListener('click', deleteSelected);
+  document.getElementById('btnUndo').addEventListener('click', undo);
+  document.getElementById('btnZoomIn').addEventListener('click', function(){ view.k = Math.min(2.5, view.k * 1.2); applyView(); save(); });
+  document.getElementById('btnZoomOut').addEventListener('click', function(){ view.k = Math.max(0.3, view.k / 1.2); applyView(); save(); });
+  document.getElementById('btnFit').addEventListener('click', fitView);
+  document.getElementById('btnClear').addEventListener('click', function(){
+    if (!state.shapes.length) return;
+    if (!confirm('確定要全部清除嗎？')) return;
+    pushHistory();
+    state = { shapes: [], edges: [], nextId: 1 };
+    selectedId = null;
+    render(); save();
+    setHint('已全部清除。');
+  });
+  document.getElementById('btnExport').addEventListener('click', exportPNG);
+  var colorBtns = document.querySelectorAll('.colorbtn');
+  for (var ci=0; ci<colorBtns.length; ci++){
+    colorBtns[ci].addEventListener('click', function(){
+      currentColor = this.getAttribute('data-color');
+      if (selectedId !== null){
+        var s = findShape(selectedId);
+        if (s){ pushHistory(); s.color = currentColor; render(); save(); }
+      }
+      setHint('顏色已設為' + this.textContent + '，之後新增的圖形也會用這個顏色。');
+    });
+  }
+
+  function fitView(){
+    if (!state.shapes.length){ view = { tx: 40, ty: 30, k: 1 }; applyView(); save(); return; }
+    var b = contentBounds();
+    var r = svg.getBoundingClientRect();
+    var k = Math.min((r.width - 40) / b.w, (r.height - 40) / b.h, 2);
+    view.k = k;
+    view.tx = (r.width - b.w * k) / 2 - b.x * k;
+    view.ty = (r.height - b.h * k) / 2 - b.y * k;
+    applyView(); save();
+  }
+  function contentBounds(){
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    state.shapes.forEach(function(s){
+      minX = Math.min(minX, s.x); minY = Math.min(minY, s.y);
+      maxX = Math.max(maxX, s.x + s.w); maxY = Math.max(maxY, s.y + s.h);
+    });
+    var pad = 30;
+    return { x: minX - pad, y: minY - pad, w: (maxX - minX) + pad * 2, h: (maxY - minY) + pad * 2 };
+  }
+
+  function exportPNG(){
+    if (!state.shapes.length){ setHint('畫面上還沒有圖形，先新增幾個再匯出。'); return; }
+    var b = contentBounds();
+    var scale = 2;
+    var clone = '<svg xmlns="http://www.w3.org/2000/svg" width="' + (b.w*scale) + '" height="' + (b.h*scale) + '" viewBox="' + b.x + ' ' + b.y + ' ' + b.w + ' ' + b.h + '">'
+      + '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#444"></path></marker></defs>'
+      + '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" fill="#ffffff"></rect>'
+      + world.innerHTML + '</svg>';
+    var img = new Image();
+    var url = URL.createObjectURL(new Blob([clone], { type: 'image/svg+xml;charset=utf-8' }));
+    img.onload = function(){
+      var c = document.createElement('canvas');
+      c.width = b.w * scale; c.height = b.h * scale;
+      var ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(function(blob){
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = '流程圖.png';
+        document.body.appendChild(a); a.click(); a.remove();
+        setHint('圖片已匯出，去下載資料夾或相簿找「流程圖.png」。');
+      }, 'image/png');
+    };
+    img.onerror = function(){ setHint('匯出失敗，請再試一次。'); };
+    img.src = url;
+  }
+
+  // ---- init ----
+  var had = load();
+  if (!had){
+    // starter example: 開始 → 處理 → 結束
+    state.shapes = [
+      { id: 1, type: 'ellipse', x: 60,  y: 120, w: 190, h: 100, text: '開始', color: '#1F3864' },
+      { id: 2, type: 'rect',    x: 330, y: 126, w: 190, h: 88,  text: '處理', color: '#1F3864' },
+      { id: 3, type: 'ellipse', x: 600, y: 120, w: 190, h: 100, text: '結束', color: '#1F3864' }
+    ];
+    state.edges = [ { from: 1, to: 2 }, { from: 2, to: 3 } ];
+    state.nextId = 4;
+    view = { tx: 40, ty: 30, k: 1 };
+  }
+  render();
+})();
+</script>
+</body>
+</html>
