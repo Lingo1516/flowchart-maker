@@ -22,6 +22,8 @@
   .shape { cursor: grab; }
   .shape.selected .outline { stroke: #E8912D !important; stroke-width: 4 !important; }
   .shape text { pointer-events: none; user-select: none; }
+  #stage.pen .shape { pointer-events: none; }
+  #stage.pen svg { cursor: crosshair; }
   .edge { stroke: #444; stroke-width: 2.5; }
   #editor { position: absolute; display: none; z-index: 10; background: #fff; border: 2px solid #E8912D; border-radius: 8px; padding: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.25); }
   #editor textarea { font-family: inherit; font-size: 19px; width: 220px; height: 76px; border: 1px solid #bbb; border-radius: 6px; padding: 6px; display: block; }
@@ -39,6 +41,7 @@
   <span class="sep"></span>
   <button id="btnMove" class="active">移動</button>
   <button id="btnConnect">連線</button>
+  <button id="btnPen">手寫筆</button>
   <span class="sep"></span>
   <button id="btnEdit">改文字</button>
   <button id="btnDelete" class="warn">刪除</button>
@@ -142,6 +145,14 @@
     if (s.type === 'rect') body = '<rect x="' + s.x + '" y="' + s.y + '" width="' + s.w + '" height="' + s.h + '" rx="10" ' + common + '></rect>';
     else if (s.type === 'ellipse') body = '<ellipse cx="' + cx + '" cy="' + cy + '" rx="' + (s.w/2) + '" ry="' + (s.h/2) + '" ' + common + '></ellipse>';
     else body = '<polygon points="' + cx + ',' + s.y + ' ' + (s.x+s.w) + ',' + cy + ' ' + cx + ',' + (s.y+s.h) + ' ' + s.x + ',' + cy + '" ' + common + '></polygon>';
+    if (s.type === 'path'){
+      var d = '';
+      for (var pi=0; pi<s.points.length; pi++){ d += (pi===0 ? 'M ' : 'L ') + s.points[pi][0] + ' ' + s.points[pi][1] + ' '; }
+      if (s.points.length === 1) d += 'L ' + (s.points[0][0]+0.1) + ' ' + s.points[0][1] + ' ';
+      return '<g class="shape' + (s.id===selectedId ? ' selected' : '') + '" data-id="' + s.id + '">'
+        + '<path d="' + d + '" transform="translate(' + s.x + ',' + s.y + ')" fill="none" stroke="transparent" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"></path>'
+        + '<path class="outline" d="' + d + '" transform="translate(' + s.x + ',' + s.y + ')" fill="none" stroke="' + s.color + '" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"></path></g>';
+    }
     var lines = String(s.text || '').split('\n');
     var lh = 27, y0 = cy - (lines.length - 1) * lh / 2;
     var tspans = '';
@@ -209,7 +220,11 @@
     mode = m; connectSourceId = null;
     document.getElementById('btnMove').classList.toggle('active', m==='move');
     document.getElementById('btnConnect').classList.toggle('active', m==='connect');
-    setHint(m==='connect' ? '連線模式：先點第一個圖形，再點第二個圖形，就會畫出箭頭。' : '移動模式：拖曳圖形可以搬位置，拖曳空白處可以移動整個畫面。');
+    document.getElementById('btnPen').classList.toggle('active', m==='pen');
+    document.getElementById('stage').classList.toggle('pen', m==='pen');
+    if (m==='connect') setHint('連線模式：先點第一個圖形，再點第二個圖形，就會畫出箭頭。');
+    else if (m==='pen') setHint('手寫模式：按住拖曳就能直接寫字、畫線，放開就完成一筆。寫錯了切回「移動」，點一下筆跡再按刪除。');
+    else setHint('移動模式：拖曳圖形可以搬位置，拖曳空白處可以移動整個畫面。');
   }
 
   // ---- dragging ----
@@ -238,13 +253,37 @@
     drag = { kind: 'shape', id: id, dx: p.x - s.x, dy: p.y - s.y, moved: false, startState: JSON.stringify(state) };
     svg.setPointerCapture && ev.target.setPointerCapture && 0;
   }
+  var drawing = null, tempPath = null;
   svg.addEventListener('pointerdown', function(ev){
     if (ev.target === svg || ev.target.id === 'bg'){
+      if (mode === 'pen'){
+        var p = toWorld(ev.clientX, ev.clientY);
+        drawing = { points: [[Math.round(p.x), Math.round(p.y)]] };
+        tempPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        tempPath.setAttribute('fill', 'none');
+        tempPath.setAttribute('stroke', currentColor);
+        tempPath.setAttribute('stroke-width', '4');
+        tempPath.setAttribute('stroke-linecap', 'round');
+        tempPath.setAttribute('stroke-linejoin', 'round');
+        world.appendChild(tempPath);
+        return;
+      }
       selectedId = null; connectSourceId = null; render();
       drag = { kind: 'pan', startX: ev.clientX, startY: ev.clientY, tx: view.tx, ty: view.ty };
     }
   });
   svg.addEventListener('pointermove', function(ev){
+    if (drawing){
+      var wp = toWorld(ev.clientX, ev.clientY);
+      var last = drawing.points[drawing.points.length - 1];
+      if (Math.abs(wp.x - last[0]) + Math.abs(wp.y - last[1]) >= 2){
+        drawing.points.push([Math.round(wp.x), Math.round(wp.y)]);
+        var dd = '';
+        for (var i=0;i<drawing.points.length;i++) dd += (i===0 ? 'M ' : 'L ') + drawing.points[i][0] + ' ' + drawing.points[i][1] + ' ';
+        tempPath.setAttribute('d', dd);
+      }
+      return;
+    }
     if (!drag) return;
     var p = toWorld(ev.clientX, ev.clientY);
     if (drag.kind === 'shape'){
@@ -259,6 +298,21 @@
     }
   });
   svg.addEventListener('pointerup', function(){
+    if (drawing){
+      if (tempPath) tempPath.remove();
+      tempPath = null;
+      var pts = drawing.points; drawing = null;
+      pushHistory();
+      var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      pts.forEach(function(pt){ minX = Math.min(minX, pt[0]); minY = Math.min(minY, pt[1]); maxX = Math.max(maxX, pt[0]); maxY = Math.max(maxY, pt[1]); });
+      var rel = pts.map(function(pt){ return [pt[0] - minX, pt[1] - minY]; });
+      var ns = { id: state.nextId++, type: 'path', x: minX, y: minY, w: Math.max(maxX - minX, 4), h: Math.max(maxY - minY, 4), points: rel, text: '', color: currentColor };
+      state.shapes.push(ns);
+      selectedId = ns.id;
+      render(); save();
+      setHint('寫好了。這一筆可以拖曳移動、換顏色或刪除；要繼續寫直接再畫就可以。');
+      return;
+    }
     if (drag && drag.kind === 'shape' && drag.moved){
       history.push(drag.startState);
       if (history.length > 60) history.shift();
@@ -273,6 +327,7 @@
   var editingId = null;
   function openEditor(id){
     var s = findShape(id); if (!s) { setHint('先點一下要改文字的圖形。'); return; }
+    if (s.type === 'path') { setHint('這是手寫筆跡，沒有文字可以改；可以拖曳移動、換顏色或刪除。'); return; }
     editingId = id;
     editorText.value = s.text;
     var stage = document.getElementById('stage').getBoundingClientRect();
@@ -309,6 +364,7 @@
   document.getElementById('btnDiamond').addEventListener('click', function(){ addShape('diamond'); });
   document.getElementById('btnMove').addEventListener('click', function(){ setMode('move'); });
   document.getElementById('btnConnect').addEventListener('click', function(){ setMode('connect'); });
+  document.getElementById('btnPen').addEventListener('click', function(){ setMode('pen'); });
   document.getElementById('btnEdit').addEventListener('click', function(){ if (selectedId!==null) openEditor(selectedId); else setHint('先點一下要改文字的圖形。'); });
   document.getElementById('btnDelete').addEventListener('click', deleteSelected);
   document.getElementById('btnUndo').addEventListener('click', undo);
